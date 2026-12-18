@@ -15,7 +15,7 @@ import datetime, socket, urllib.request
 
 prefs=home/'.local/state/decky-activitywatch/preferences.json'
 choices={'idle':[1,3,5,10,15,30],'refresh':[4,6,10,15,30,60],'limit':[0,1,3,5,10],'components':[True,False],'stats':[True,False]}
-defaults=dict(idle=3,refresh=6,limit=3,components=True,stats=True)
+defaults=dict(idle=3,refresh=6,limit=5,components=True,stats=True)
 def valid(key,value):
     return key in choices and type(value) is type(defaults[key]) and value in choices[key]
 def settings():
@@ -26,7 +26,7 @@ def settings():
     except (OSError,ValueError):pass
     return result
 
-def summarize(events,current,limit=3):
+def summarize(events,current,limit=defaults["limit"]):
     totals={}
     for e in events:
         data=e['data']
@@ -38,7 +38,7 @@ def summarize(events,current,limit=3):
     return dict(total=sum(totals.values()),current=totals.get(current,0),
                 top=[dict(name=app,seconds=totals[app]) for app in top])
 
-def today(current,limit=3):
+def today(current,limit=defaults["limit"]):
     now=datetime.datetime.now()
     start=now.replace(hour=0,minute=0,second=0,microsecond=0)
     period='/'.join(t.astimezone(datetime.timezone.utc).isoformat() for t in (start,now))

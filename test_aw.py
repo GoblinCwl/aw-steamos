@@ -45,3 +45,14 @@ class ActivityTests(unittest.TestCase):
         for state in ('Playing','Paused','Stopped'):
             with patch.object(watcher,'command',side_effect=['org.mpris.MediaPlayer2.test 123',f's "{state}"']):
                 self.assertEqual(watcher.playing(),state=='Playing')
+
+    def test_default_rank_count(self):
+        with patch.object(main, "prefs") as prefs:
+            prefs.read_text.side_effect = FileNotFoundError
+            self.assertEqual(main.settings()["limit"], 5)
+            prefs.read_text.side_effect = None
+            prefs.read_text.return_value = '{"limit":3}'
+            self.assertEqual(main.settings()["limit"], 3)
+        events = [dict(data=dict(app=str(i)), duration=i) for i in range(1, 8)]
+        self.assertEqual([x["name"] for x in main.summarize(events, "")["top"]],
+                         ["7", "6", "5", "4", "3"])
