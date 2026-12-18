@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 bin="$HOME/.local/lib/decky-activitywatch"
 units="$HOME/.config/systemd/user"
 mkdir -p "$bin" "$units"
-install -m755 "$source_dir/aw-server-rust" "$source_dir/aw-sync" watcher.py "$bin/"
+install -m755 "$source_dir/aw-server-rust" "$source_dir/aw-sync" watcher.py kde.py "$bin/"
 install -m644 services/* "$units/"
 systemctl --user daemon-reload
 systemctl --user restart deck-activitywatch.target

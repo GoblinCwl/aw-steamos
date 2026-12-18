@@ -43,8 +43,8 @@ def today(current,limit=defaults["limit"]):
     start=now.replace(hour=0,minute=0,second=0,microsecond=0)
     period='/'.join(t.astimezone(datetime.timezone.utc).isoformat() for t in (start,now))
     host=socket.gethostname()
-    query=[f'w = query_bucket("aw-watcher-steamos_{host}");',
-           f'a = query_bucket("aw-watcher-afk_{host}");',
+    query=[f'w = filter_keyvals(query_bucket("aw-watcher-window_{host}"), "mode", ["gamescope"]);',
+           f'a = query_bucket("aw-watcher-steamos-afk_{host}");',
            'RETURN = filter_period_intersect(w, filter_keyvals(a, "status", ["not-afk"]));']
     req=urllib.request.Request('http://127.0.0.1:5600/api/0/query/',
         json.dumps(dict(timeperiods=[period],query=query)).encode(),{'Content-Type':'application/json'})

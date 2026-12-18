@@ -56,3 +56,50 @@ class ActivityTests(unittest.TestCase):
         events = [dict(data=dict(app=str(i)), duration=i) for i in range(1, 8)]
         self.assertEqual([x["name"] for x in main.summarize(events, "")["top"]],
                          ["7", "6", "5", "4", "3"])
+
+    def test_kde_session(self):
+        for desktop,locked,expected in [('KDE','no','kde-wayland'),('KDE','yes','waiting'),
+                                        ('gamescope','no','gamescope'),('GNOME','no','waiting')]:
+            info=f'User={watcher.os.getuid()}\nType=wayland\nDesktop={desktop}\nLockedHint={locked}'
+            with patch.object(watcher,'command',side_effect=['1',info]):
+                self.assertEqual(watcher.session(),expected)
+
+    def test_kde_activity(self):
+        monitor=watcher.DesktopMonitor()
+        with patch.object(monitor,'client') as client:
+            client.poll.return_value=('steam',42)
+            self.assertEqual(monitor.poll(50),({'app':'steam','title':'steam','mode':'desktop'},42))
+            monitor.close()
+            client.close.assert_called_once()
+
+    def test_transient_timeout(self):
+        with patch.object(watcher,'api',side_effect=[TimeoutError(),b'']), patch('builtins.print'):
+            self.assertFalse(watcher.heartbeat('window','t',{}))
+            self.assertTrue(watcher.heartbeat('window','t',{}))
+
+    def test_gamescope_query(self):
+        import json
+        with patch('urllib.request.build_opener') as opener:
+            client=opener.return_value
+            client.open.return_value.__enter__.return_value.read.return_value=b'[[]]'
+            main.today(None)
+            query=json.loads(client.open.call_args.args[0].data)['query']
+            self.assertIn('aw-watcher-window_',query[0])
+            self.assertIn('"mode", ["gamescope"]',query[0])
+            self.assertIn('aw-watcher-steamos-afk_',query[1])
+
+    def test_pad_queue(self):
+        def event(kind,value):
+            return watcher.struct.pack('<IhBB',0,value,kind,0)
+        initial=event(129,1)+event(130,-32767)
+        self.assertFalse(watcher.pad_input(initial+event(2,300)))
+        self.assertTrue(watcher.pad_input(event(2,24000)))
+        pad=watcher.PadMonitor()
+        pad.pads['test']=5
+        with patch.object(watcher.os,'read',side_effect=[initial,event(1,1),BlockingIOError()]):
+            pad.drain()
+        self.assertGreater(pad.last,0)
+        last=pad.last
+        with patch.object(watcher.os,'read',side_effect=[initial,BlockingIOError()]):
+            pad.drain()
+        self.assertEqual(pad.last,last)

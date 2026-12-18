@@ -4,7 +4,7 @@ const R=window.SP_REACT,h=R.createElement;
 function Components({states}){
   const labels={active:"运行中",inactive:"未运行",activating:"启动中",deactivating:"停止中",failed:"故障",waiting:"等待前台",stale:"暂无上报"};
   return h("div",{style:{fontSize:13,padding:"8px 0 5px",width:"100%"}},
-    ...[["server","aw-server-rust"],["watcher","aw-watcher-steamos"],["afk","aw-watcher-afk"],["sync","aw-sync"]].map(([key,name])=>{
+    ...[["server","aw-server-rust"],["watcher","aw-watcher-steamos"],["afk","aw-watcher-steamos-afk"],["sync","aw-sync"]].map(([key,name])=>{
       const value=states?.[key],ok=value==="active";
       const color=ok?"#77dfb6":value==="failed"?"#ff8989":value==="inactive"||!value?"#acb8c3":"#f0c674";
       return h("div",{key,style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:4,padding:"5px 0"}},

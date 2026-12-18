@@ -2,6 +2,7 @@
 """SteamOS foreground watcher. No titles, keystrokes, paths or arguments from the desktop are stored."""
 import os,re,struct,time,socket,json,datetime,subprocess,ctypes as C,urllib.request,urllib.error,glob
 from pathlib import Path
+import select,threading
 HOME=Path.home()
 STEAM=HOME/'.local/share/Steam'
 ROOT=HOME/'.local/state/decky-activitywatch'
@@ -92,6 +93,8 @@ def session():
     info=dict(a.split('=',1) for a in command('loginctl','show-session',sid,'-p','Desktop','-p','Type','-p','Display','-p','User','-p','LockedHint').splitlines() if '=' in a)
     if info.get('User')!=str(os.getuid()) or info.get('LockedHint')=='yes':return 'waiting'
     if 'gamescope' in info.get('Desktop',''):os.environ['DISPLAY']=':0';return 'gamescope'
+    if info.get('Type')=='wayland' and info.get('Desktop','').lower() in ('kde','plasma'):
+        return 'kde-wayland'
     if info.get('Type')=='x11':
         env=command('systemctl','--user','show-environment')
         for key in ('DISPLAY','XAUTHORITY'):
@@ -142,23 +145,48 @@ def idle():
         info=IdleInfo()
         if ss.XScreenSaverQueryInfo(d,C.c_ulong(x.XDefaultRootWindow(d)),C.byref(info)):return info.idle/1000
     finally:x.XCloseDisplay(d)
-pads={}
-def pad_active():
-    for p in glob.glob('/dev/input/js*'):
-        if p not in pads:
-            try:pads[p]=os.open(p,os.O_RDONLY|os.O_NONBLOCK)
-            except OSError:pass
-    active=False
-    for p,fd in list(pads.items()):
-        try:
-            for _ in range(16):
-                b=os.read(fd,4096)
-                if not b:raise OSError()
-                for _,v,k,a in struct.iter_unpack('<IhBB',b):
-                    if k==1 or (k==2 and abs(v)>11000):active=True
-        except BlockingIOError:pass
-        except OSError:os.close(pads.pop(p))
-    return active
+def pad_input(packet):
+    # Ignore startup snapshots, including triggers resting at -32767.
+    return any(k==1 or (k==2 and abs(v)>11000)
+               for _,v,k,_ in struct.iter_unpack('<IhBB',packet))
+
+class PadMonitor:
+    def __init__(self):
+        self.last=0.0
+        self.pads={}
+
+    def run(self):
+        # Drain joydev independently of the 4 s heartbeat. A full queue
+        # discards real events and replaces them with JS_EVENT_INIT.
+        scan=0
+        while True:
+            now=time.monotonic()
+            if now>=scan:
+                self.discover()
+                scan=now+2
+            ready,_,_=select.select(list(self.pads.values()),[],[],max(0,scan-time.monotonic()))
+            if ready:
+                self.drain()
+                time.sleep(0.02)
+
+    def discover(self):
+        pads=self.pads
+        for p in glob.glob('/dev/input/js*'):
+            if p not in pads:
+                try:pads[p]=os.open(p,os.O_RDONLY|os.O_NONBLOCK)
+                except OSError:pass
+
+    def drain(self):
+        pads=self.pads
+        for p,fd in list(pads.items()):
+            try:
+                for _ in range(16):
+                    b=os.read(fd,4096)
+                    if not b:raise OSError()
+                    if pad_input(b):self.last=time.monotonic()
+            except BlockingIOError:pass
+            except OSError:os.close(pads.pop(p))
+
 def report(status):
     tmp=ROOT/'status.tmp';tmp.write_text(json.dumps(dict(status,updated=time.time()),ensure_ascii=False));tmp.replace(ROOT/'status.json')
 def decoding():
@@ -221,10 +249,54 @@ class MediaActivity:
         except (OSError,subprocess.SubprocessError,ValueError,TypeError,AttributeError):
             return False
 
+class DesktopMonitor:
+    client=None
+    retry=0
+
+    def close(self):
+        if self.client is not None:
+            try:self.client.close()
+            except Exception:pass
+            self.client=None
+        self.retry=0
+
+    def poll(self,now):
+        if now<self.retry:return None,None
+        try:
+            if self.client is None:
+                from kde import Desktop
+                self.client=Desktop(ROOT)
+            app,secs=self.client.poll()
+            if app:return dict(app=app,title=app,mode='desktop'),secs
+        except Exception as exc:
+            print('KDE Wayland:',type(exc).__name__,str(exc)[:180],flush=True)
+            self.close()
+            self.retry=now+20
+        return None,None
+
+def heartbeat(bucket,stamp,data):
+    try:
+        api('buckets/'+bucket+'/heartbeat?pulsetime=12',dict(timestamp=stamp,duration=0,data=data))
+    except urllib.error.HTTPError:
+        raise
+    except OSError as exc:
+        print('AW heartbeat failed:',bucket,type(exc).__name__,flush=True)
+        return False
+    return True
+
+def exit_service(*_):
+    raise SystemExit
+
 def main():
+    import atexit,signal
+    desktop=DesktopMonitor()
+    atexit.register(desktop.close)
+    signal.signal(signal.SIGTERM,exit_service)
     media=MediaActivity()
+    pad=PadMonitor()
+    threading.Thread(target=pad.run,name='joydev',daemon=True).start()
     ROOT.mkdir(parents=True,exist_ok=True,mode=0o700)
-    buckets={'window':'currentwindow','steamos':'currentwindow','afk':'afkstatus'}
+    buckets={'window':'currentwindow','steamos-afk':'afkstatus'}
     previous=None
     existing=json.loads(api("buckets/"))
     for kind,typ in buckets.items():
@@ -238,6 +310,7 @@ def main():
         lastwall=time.time()
         if now>=check:
             mode=session();check=now+12
+            if mode!="kde-wayland":desktop.close()
             timeout=180
             try:
                 minutes=json.loads((ROOT/'preferences.json').read_text())['idle']
@@ -247,20 +320,23 @@ def main():
             try:items=catalog()
             except (OSError,EOFError,ValueError):pass
             refresh=now+120
-        event=foreground(mode,items)
+        if mode=='kde-wayland':
+            event,secs=desktop.poll(now)
+        else:
+            event=foreground(mode,items)
+            secs=idle() if event and mode=='desktop' else None
         if event:
             current=(mode,event.get('appid'),event.pop('_counter',None))
-            if pad_active() or previous!=current:last=now
+            if previous!=current:last=now
+            last=max(last,pad.last)
             previous=current
-            secs=idle() if mode=='desktop' else None
             if secs is not None:last=max(last,now-secs)
             if media.sample(now):last=now
             state='afk' if now-last>=timeout else 'not-afk'
             stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
-            activity='steamos' if mode=='gamescope' else 'window'
-            for key,data in [(activity,event),('afk',{'status':state})]:
-                api('buckets/'+buckets[key]+'/heartbeat?pulsetime=12',dict(timestamp=stamp,duration=0,data=data))
-            report(dict(event,afk=state))
+            for key,data in [('window',event),('steamos-afk',{'status':state})]:
+                if not heartbeat(buckets[key],stamp,data):break
+            else:report(dict(event,afk=state,pad_idle_s=round(time.monotonic()-pad.last,1) if pad.last else None))
         else:report(dict(mode=mode,app='',title=''))
         time.sleep(4)
 if __name__=='__main__':main()
