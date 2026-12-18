@@ -52,6 +52,13 @@ def today(current,limit=defaults["limit"]):
         return summarize(json.load(response)[0],current,limit)
 
 class Plugin:
+    async def navigation(self):
+        # Touch only a runtime marker. No button or controller identifier.
+        path=runtime+'/aw-steamos-navigation'
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        try:os.utime(fd)
+        finally:os.close(fd)
+
     async def _main(self):pass
     async def _unload(self):pass
     async def configure(self,key,value):

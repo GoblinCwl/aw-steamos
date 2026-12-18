@@ -93,5 +93,22 @@ function Panel(){
 }
 export default DFL.definePlugin(()=>{
   api.routerHook.addRoute(route,()=>h(Settings));
-  return {title:h("div",null,"ActivityWatch"),content:h(Panel),icon:h("svg",{viewBox:"0 0 24 24",width:"1em",height:"1em"},h("path",{d:"M1 12h5l4-9 4 18 4-9h5",fill:"none",stroke:"currentColor",strokeWidth:2})),onDismount(){api.routerHook.removeRoute(route)}};
+  // Steam consumes navigation before it reaches the emulated Xbox pad.
+  const pulse=api.callable("navigation");
+  let next=0, subscription;
+  const navigation=()=>{
+    const now=performance.now();
+    if(now<next)return;
+    next=now+2000;
+    pulse().catch(()=>{});
+  };
+  try {
+    subscription=SteamClient.Input.RegisterForControllerInputMessages(
+      (_controller,_button,pressed)=>{if(pressed)navigation()});
+  } catch {}
+  document.addEventListener("vgp_onbuttondown",navigation,true);
+  const uiInput=e=>{if(e.isTrusted)navigation()};
+  const inputs=["pointerdown","touchstart","keydown","wheel"];
+  for(const type of inputs)document.addEventListener(type,uiInput,{capture:true,passive:true});
+  return {title:h("div",null,"ActivityWatch"),content:h(Panel),icon:h("svg",{viewBox:"0 0 24 24",width:"1em",height:"1em"},h("path",{d:"M1 12h5l4-9 4 18 4-9h5",fill:"none",stroke:"currentColor",strokeWidth:2})),onDismount(){for(const type of inputs)document.removeEventListener(type,uiInput,true);document.removeEventListener("vgp_onbuttondown",navigation,true);subscription?.unregister?.();api.routerHook.removeRoute(route)}};
 });

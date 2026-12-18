@@ -14,7 +14,7 @@ SCRIPT = """
 function report() {
     const w = workspace.activeWindow;
     callDBus("DEST", "/Focus", "org.activitywatch.SteamOS", "Changed",
-             w ? String(w.resourceClass || w.desktopFileName || "") : "");
+             w ? String(w.resourceClass || w.desktopFileName || "") : "", String(w ? w.pid : 0));
 }
 workspace.windowActivated.connect(report);
 report();
@@ -106,9 +106,10 @@ class Desktop(dbus.service.Object):
         script.run(dbus_interface='org.kde.kwin.Script',timeout=3)
         self.started = time.monotonic()
 
-    @dbus.service.method(IFACE, in_signature='s', out_signature='', sender_keyword='sender')
-    def Changed(self, app, sender=None):
+    @dbus.service.method(IFACE, in_signature='ss', out_signature='', sender_keyword='sender')
+    def Changed(self, app, pid, sender=None):
         if sender == self.owner:
+            self.pid = int(pid) if pid.isdigit() else 0
             self.app = str(app).strip()[:256] or 'KDE Plasma'
 
     def poll(self):

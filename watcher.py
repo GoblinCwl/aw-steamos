@@ -2,7 +2,7 @@
 """SteamOS foreground watcher. No titles, keystrokes, paths or arguments from the desktop are stored."""
 import os,re,struct,time,socket,json,datetime,subprocess,ctypes as C,urllib.request,urllib.error,glob
 from pathlib import Path
-import select,threading
+import select,threading,fcntl
 HOME=Path.home()
 STEAM=HOME/'.local/share/Steam'
 ROOT=HOME/'.local/state/decky-activitywatch'
@@ -118,8 +118,9 @@ def foreground(mode,items):
         wid,pid=pairs.get(window[0] if window else None,(0,0))
         i=(gfx and gfx[0]) or wid or (focus and focus[0])
         if i is None or i==[]:return None
+        owner=pid if wid==i else next((proc for app,proc in pairs.values() if app==i),0)
         counter=c[1] if c else None
-        if i in (0,769,7):return dict(app='Steam',title='Steam 游戏模式',mode=mode,_counter=counter)
+        if i in (0,769,7):return dict(app='Steam',title='Steam 游戏模式',mode=mode,_counter=counter,_owner=owner)
         app,title=items.get(i,('Steam','AppID '+str(i)))
         if wid==i and pid:
             try:
@@ -127,13 +128,15 @@ def foreground(mode,items):
                     app='wiliwili'
                     if i not in items:title=app
             except OSError:pass
-        return dict(app=app,title=title,appid=str(i),mode=mode,_counter=counter)
+        return dict(app=app,title=title,appid=str(i),mode=mode,_counter=counter,_owner=owner)
     if mode=='desktop':
         m=re.search(r'0x[1-9a-fA-F][0-9a-fA-F]*',command('xprop','-root','_NET_ACTIVE_WINDOW'))
         if not m:return None
         wm=command('xprop','-id',m[0],'WM_CLASS')
         names=re.findall('"([^"]+)"',wm)
-        if names:return dict(app=names[-1],title=names[-1],mode=mode)
+        if names:
+            pid=re.search(r'=\s*(\d+)',command('xprop','-id',m[0],'_NET_WM_PID'))
+            return dict(app=names[-1],title=names[-1],mode=mode,_owner=int(pid[1]) if pid else 0)
 class IdleInfo(C.Structure):
     _fields_=[('window',C.c_ulong),('state',C.c_int),('kind',C.c_int),('since',C.c_ulong),('idle',C.c_ulong),('mask',C.c_ulong)]
 def idle():
@@ -145,15 +148,84 @@ def idle():
         info=IdleInfo()
         if ss.XScreenSaverQueryInfo(d,C.c_ulong(x.XDefaultRootWindow(d)),C.byref(info)):return info.idle/1000
     finally:x.XCloseDisplay(d)
-def pad_input(packet):
-    # Ignore startup snapshots, including triggers resting at -32767.
-    return any(k==1 or (k==2 and abs(v)>11000)
-               for _,v,k,_ in struct.iter_unpack('<IhBB',packet))
+class XCounter(C.Structure):
+    _fields_=[('name',C.c_char_p),('counter',C.c_ulong),('resolution',C.c_uint64)]
+
+class XValue(C.Structure):
+    _fields_=[('hi',C.c_int),('lo',C.c_uint)]
+
+def display_idle(name):
+    x=C.CDLL('libX11.so.6')
+    sync=C.CDLL('libXext.so.6')
+    x.XOpenDisplay.restype=C.c_void_p
+    sync.XSyncListSystemCounters.restype=C.POINTER(XCounter)
+    d=C.c_void_p(x.XOpenDisplay(name.encode()))
+    if not d:return None
+    try:
+        count=C.c_int()
+        counters=sync.XSyncListSystemCounters(d,C.byref(count))
+        if not counters:return None
+        try:
+            for idx in range(count.value):
+                counter=counters[idx]
+                if counter.name!=b'IDLETIME':continue
+                value=XValue()
+                if sync.XSyncQueryCounter(d,C.c_ulong(counter.counter),C.byref(value)):
+                    return ((value.hi<<32)+value.lo)/1000
+        finally:sync.XSyncFreeSystemCounterList(counters)
+    finally:x.XCloseDisplay(d)
+
+def gamescope_idle():
+    values=[]
+    for display in (':0',':1'):
+        try:seconds=display_idle(display)
+        except (OSError,AttributeError):continue
+        if seconds is not None and seconds>=0:values.append(seconds)
+    return min(values,default=None)
+
+class PadState:
+    """Track held controls on a single joydev device, including resyncs."""
+    def __init__(self,axes=b''):
+        self.axes=axes
+        self.down=set()
+
+    def update(self,packet):
+        changed=False
+        for _,v,kind,axis in struct.iter_unpack('<IhBB',packet):
+            initial=kind & 128
+            k=kind & 127
+            if k not in (1,2):continue
+            key=(k,axis)
+            code=self.axes[axis] if axis<len(self.axes) else None
+            if k==1:pressed=bool(v)
+            elif code in (2,5,9,10):pressed=v>-18000
+            else:pressed=abs(v)>11000
+            if not initial and (pressed or key in self.down):changed=True
+            if pressed:self.down.add(key)
+            else:self.down.discard(key)
+        return changed
+
+def navigation_time(now,mode):
+    if mode!='gamescope':return 0
+    try:
+        path=Path('/run/user')/str(os.getuid())/'aw-steamos-navigation'
+        age=time.time()-path.stat().st_mtime
+        return now-age if 0<=age<30 else 0
+    except OSError:return 0
+
+def is_pad(path):
+    try:
+        dev=os.stat(path).st_rdev
+        info=Path(f'/run/udev/data/c{os.major(dev)}:{os.minor(dev)}').read_text()
+    except OSError:return False
+    return 'E:ID_INPUT_JOYSTICK=1' in info.splitlines()
 
 class PadMonitor:
     def __init__(self):
         self.last=0.0
         self.pads={}
+        self.states={}
+        self.held=False
 
     def run(self):
         # Drain joydev independently of the 4 s heartbeat. A full queue
@@ -172,9 +244,14 @@ class PadMonitor:
     def discover(self):
         pads=self.pads
         for p in glob.glob('/dev/input/js*'):
-            if p not in pads:
-                try:pads[p]=os.open(p,os.O_RDONLY|os.O_NONBLOCK)
-                except OSError:pass
+            if p not in pads and is_pad(p):
+                try:
+                    fd=os.open(p,os.O_RDONLY|os.O_NONBLOCK)
+                except OSError:continue
+                try:axes=fcntl.ioctl(fd,0x80406a32,bytes(64)) # JSIOCGAXMAP
+                except OSError:axes=b''
+                pads[p]=fd
+                self.states[p]=PadState(axes)
 
     def drain(self):
         pads=self.pads
@@ -183,9 +260,12 @@ class PadMonitor:
                 for _ in range(16):
                     b=os.read(fd,4096)
                     if not b:raise OSError()
-                    if pad_input(b):self.last=time.monotonic()
+                    if self.states[p].update(b):self.last=time.monotonic()
             except BlockingIOError:pass
-            except OSError:os.close(pads.pop(p))
+            except OSError:
+                os.close(pads.pop(p))
+                self.states.pop(p,None)
+        self.held=any(state.down for state in self.states.values())
 
 def report(status):
     tmp=ROOT/'status.tmp';tmp.write_text(json.dumps(dict(status,updated=time.time()),ensure_ascii=False));tmp.replace(ROOT/'status.json')
@@ -207,23 +287,41 @@ def decoding():
             except OSError:continue
     return counters
 
-def media_stream(nodes):
+def process_parent(pid):
+    try:
+        return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()[1])
+    except (OSError,ValueError,IndexError,UnicodeError):return 0
+
+def owns_media(owner,source):
+    # Only accept the window process or its descendants. A shared Steam
+    # launcher or a common session scope does not establish ownership.
+    if not owner or not source:return False
+    try:owner,source=int(owner),int(source)
+    except (TypeError,ValueError):return False
+    if owner<=1:return False
+    for _ in range(16):
+        if source<=1:return False
+        if source==owner:return True
+        source=process_parent(source)
+    return False
+
+def media_stream(nodes,owner):
     for node in nodes:
         info=node.get('info') or {}
         props=info.get('props') or {}
         if (info.get('state')=='running' and props.get('media.class')=='Stream/Output/Audio'
-            and str(props.get('media.role','')).lower() in ('music','movie','video','audiobook')):
+            and str(props.get('media.role','')).lower() in ('music','movie','video','audiobook')
+            and owns_media(owner,props.get('application.process.id'))):
             return True
     return False
 
-def playing():
-    # Limit time spent on unresponsive session bus clients.
+def playing(owner):
     bus=('busctl','--user','--timeout=300ms','--no-pager','--no-legend')
-    names=[line.split()[0] for line in command(*bus,'list').splitlines()
-           if line.startswith('org.mpris.MediaPlayer2.')]
-    for name in names[:8]:
-        if command(*bus,'get-property',name,'/org/mpris/MediaPlayer2',
-                   'org.mpris.MediaPlayer2.Player','PlaybackStatus')=='s "Playing"':
+    for line in command(*bus,'list').splitlines():
+        fields=line.split()
+        if len(fields)<2 or not fields[0].startswith('org.mpris.MediaPlayer2.'):continue
+        if owns_media(owner,fields[1]) and command(*bus,'get-property',fields[0],
+            '/org/mpris/MediaPlayer2','org.mpris.MediaPlayer2.Player','PlaybackStatus')=='s "Playing"':
             return True
     return False
 
@@ -231,21 +329,46 @@ class MediaActivity:
     def __init__(self):
         self.previous={}
         self.next_check=0
+        self.owner=None
+        self.slow=False
 
-    def sample(self,now):
-        if now<self.next_check:return False
+    def check(self,now,owner,last_input,last_active,timeout):
+        # Two GPU samples are needed before the idle deadline. Discard
+        # old counters during interactive use to avoid replaying playback.
+        if not owner or now-last_input < timeout-36:
+            self.previous.clear()
+            self.owner=None
+            self.next_check=0
+            self.slow=False
+            return False
+        expired=now-last_active>=timeout
+        if expired!=self.slow:
+            self.next_check=0
+        self.slow=expired
+        if not self.sample(now,owner):return False
+        self.slow=False
         self.next_check=now+15
+        return True
+
+    def sample(self,now,owner):
+        if self.owner!=owner:
+            self.previous={}
+            self.next_check=0
+            self.owner=owner
+        if not owner:return False
+        if now<self.next_check:return False
+        self.next_check=now+(45 if self.slow else 15)
         try:
             counters=decoding()
             old,self.previous=self.previous,counters
-            if any(k in old and v>old[k] for k,v in counters.items()):return True
+            if any(k in old and v>old[k] and owns_media(owner,k[0]) for k,v in counters.items()):return True
         except (OSError,subprocess.SubprocessError):
             self.previous={}
         try:
-            if playing():return True
+            if playing(owner):return True
         except (OSError,subprocess.SubprocessError):pass
         try:
-            return media_stream(json.loads(command('pw-dump')))
+            return media_stream(json.loads(command('pw-dump')),owner)
         except (OSError,subprocess.SubprocessError,ValueError,TypeError,AttributeError):
             return False
 
@@ -267,7 +390,7 @@ class DesktopMonitor:
                 from kde import Desktop
                 self.client=Desktop(ROOT)
             app,secs=self.client.poll()
-            if app:return dict(app=app,title=app,mode='desktop'),secs
+            if app:return dict(app=app,title=app,mode='desktop',_owner=self.client.pid),secs
         except Exception as exc:
             print('KDE Wayland:',type(exc).__name__,str(exc)[:180],flush=True)
             self.close()
@@ -303,10 +426,10 @@ def main():
         name='aw-watcher-'+kind+'_'+HOST
         if name not in existing:api('buckets/'+name,dict(hostname=HOST,client=CLIENT,type=typ))
         buckets[kind]=name
-    mode='waiting';check=refresh=0;items={};last=time.monotonic();lastwall=time.time()
+    mode='waiting';check=refresh=0;items={};last=last_input=time.monotonic();lastwall=time.time()
     while True:
         now=time.monotonic()
-        if time.time()-lastwall>15:check=0;last=now
+        if time.time()-lastwall>15:check=0;last=last_input=now
         lastwall=time.time()
         if now>=check:
             mode=session();check=now+12
@@ -327,11 +450,16 @@ def main():
             secs=idle() if event and mode=='desktop' else None
         if event:
             current=(mode,event.get('appid'),event.pop('_counter',None))
-            if previous!=current:last=now
-            last=max(last,pad.last)
+            if previous!=current or pad.held:last_input=now
+            last_input=max(last_input,pad.last,navigation_time(now,mode))
             previous=current
-            if secs is not None:last=max(last,now-secs)
-            if media.sample(now):last=now
+            if secs is not None:last_input=max(last_input,now-secs)
+            if mode=='gamescope':
+                seconds=gamescope_idle()
+                if seconds is not None:last_input=max(last_input,now-seconds)
+            owner=event.pop('_owner',0)
+            last=max(last,last_input)
+            if media.check(now,owner,last_input,last,timeout):last=now
             state='afk' if now-last>=timeout else 'not-afk'
             stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
             for key,data in [('window',event),('steamos-afk',{'status':state})]:
