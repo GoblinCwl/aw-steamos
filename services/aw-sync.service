@@ -1,0 +1,19 @@
+[Unit]
+Description=ActivityWatch Deck push-only sync
+PartOf=deck-activitywatch.target
+After=aw-server-rust.service aw-watcher-steamos.service
+Wants=aw-server-rust.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/test -d %h/ActivityWatchSync/.stfolder
+ExecStart=%h/.local/lib/decky-activitywatch/aw-sync --host 127.0.0.1 --port 5600 --sync-dir %h/ActivityWatchSync daemon --mode push
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+
+[Install]
+WantedBy=deck-activitywatch.target

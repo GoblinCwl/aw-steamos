@@ -1,0 +1,60 @@
+# AW SteamOS
+
+Steam Deck 上的 ActivityWatch 采集器和 Decky 插件。游戏模式按 Gamescope 画面焦点识别游戏，打开侧边栏时优先保留游戏归属。面板显示当天游戏模式的应用排行、使用时长和组件状态。
+
+## 数据如何记录
+
+| 场景 | 存储桶前缀 | 内容 |
+| --- | --- | --- |
+| 游戏模式 | `aw-watcher-steamos` | 应用、标题、AppID（如有）和模式 |
+| KDE 桌面（X11） | `aw-watcher-window` | 窗口类别，省略文档标题 |
+| 空闲检测 | `aw-watcher-afk` | 活跃或空闲，由同一采集器上报 |
+
+Steam 游戏使用安装清单中的应用名，优先读取本地简体中文标题。非 Steam 快捷方式使用库中名称。支持识别 melonDS、mGBA、Lime3DS、Eden、Cemu 等，具体取决于启动参数。面板按应用合计，同一模拟器的不同游戏可在 Web 中按标题查看。
+
+仅游戏模式参与面板排行。按本地零点划分日期并扣除空闲时间。默认每 4 秒采集，3 分钟无操作视为空闲。设置页可以调整空闲阈值、面板刷新间隔、排行数量、组件显示和登录自启。
+
+## 安装
+
+适用于用户名为 `deck` 的 SteamOS、systemd 用户会话和 Decky Loader。需要 Python 3、xprop、loginctl、pgrep，X11 桌面还需要 libX11 和 libXss。桌面 Wayland 暂未支持。避免同时启动其他占用 5600 端口或写入同名桶的采集器。
+
+1. 从 [ActivityWatch 官方发行页](https://github.com/ActivityWatch/activitywatch/releases) 获取 Linux x86_64 版并解压。当前使用 v0.14.4，仓库不包含上游二进制。
+2. 在仓库根目录执行下列命令，参数指向同时包含 `aw-server-rust` 和 `aw-sync` 可执行文件的目录。
+
+```bash
+./install-local.sh /absolute/path/to/activitywatch/aw-server-rust
+python3 package-plugin.py
+```
+
+3. 通过 Decky 开发者选项从本地安装生成的 `ActivityWatch.zip`。插件前端源码位于 `dist/index.js`，无需 Node 构建。面板按钮从左到右为刷新、设置、打开 Web、启停记录。
+
+**网络注意事项**：此版本保留个人部署配置，服务监听所有 IPv4 接口的 5600 端口，默认没有登录保护。只需本机访问时，安装前将 `services/aw-server-rust.service` 中的 `0.0.0.0` 改为 `127.0.0.1`。限制外部访问请使用防火墙。个人 CORS 配置、活动数据和设备 ID 均未提交。
+
+## 可选同步
+
+先将 Syncthing 文件夹设在 `~/ActivityWatchSync`，确认存在 `.stfolder` 且共享对象正确。以下命令启用仅推送模式，默认每五分钟导出一次。Syncthing 的共享方向需要另行配置。
+
+```bash
+systemctl --user enable --now aw-sync.service
+```
+
+## 维护
+
+```bash
+python3 -m unittest -v
+systemctl --user status aw-server-rust aw-watcher-steamos
+journalctl --user -u aw-watcher-steamos -n 40
+```
+
+升级时重新运行安装和打包命令，再通过 Decky 安装新 ZIP。插件 ZIP 不包含采集器或后台服务。卸载时先在 Decky 移除插件，再执行以下命令。保留历史、设置和同步目录。
+
+```bash
+systemctl --user disable --now aw-sync.service deck-activitywatch.target
+rm -f ~/.config/systemd/user/{aw-sync.service,aw-server-rust.service,aw-watcher-steamos.service,deck-activitywatch.target}
+systemctl --user daemon-reload
+rm -f ~/.local/lib/decky-activitywatch/{aw-sync,aw-server-rust,watcher.py}
+```
+
+### 已知限制
+
+游戏识别依赖 Steam 本地缓存格式及 Gamescope 属性。部分 ActivityWatch Web 页面只选取同一设备的第一个窗口桶，可能与插件统计不同。AFK 状态行显示采集器上报是否正常。

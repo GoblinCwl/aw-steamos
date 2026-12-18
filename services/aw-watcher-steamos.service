@@ -1,0 +1,12 @@
+[Unit]
+Description=ActivityWatch SteamOS foreground watcher
+After=aw-server-rust.service
+Wants=aw-server-rust.service
+PartOf=deck-activitywatch.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/bin/python3 -B %h/.local/lib/decky-activitywatch/watcher.py
+Restart=always
+RestartSec=6
+UMask=0077
+NoNewPrivileges=yes

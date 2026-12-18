@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.zip
+*.db*
+*.log
+.env
+preferences.json
+status.json

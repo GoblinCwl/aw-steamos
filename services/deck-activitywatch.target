@@ -1,0 +1,6 @@
+[Unit]
+Description=ActivityWatch for Steam Deck
+Wants=aw-server-rust.service aw-watcher-steamos.service
+After=aw-server-rust.service
+[Install]
+WantedBy=default.target
