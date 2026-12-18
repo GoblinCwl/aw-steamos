@@ -161,7 +161,68 @@ def pad_active():
     return active
 def report(status):
     tmp=ROOT/'status.tmp';tmp.write_text(json.dumps(dict(status,updated=time.time()),ensure_ascii=False));tmp.replace(ROOT/'status.json')
+def decoding():
+    # Use per-client deltas. Opening a decoder or retaining a paused frame
+    # does not imply playback. Never inspect process names or command lines.
+    counters={}
+    devices=glob.glob('/dev/dri/renderD*')
+    if not devices:return counters
+    for pid in command('fuser',*devices).split():
+        if not pid.isdigit():continue
+        for fd in glob.glob('/proc/'+pid+'/fd/*'):
+            try:
+                if os.readlink(fd) not in devices:continue
+                info=Path(fd.replace('/fd/','/fdinfo/')).read_text()
+                client=re.search(r'drm-client-id:\s*(\d+)',info)
+                for engine,value in re.findall(r'drm-engine-(dec\d*|video\d*):\s*(\d+) ns',info):
+                    counters[pid,client[1] if client else fd,engine]=int(value)
+            except OSError:continue
+    return counters
+
+def media_stream(nodes):
+    for node in nodes:
+        info=node.get('info') or {}
+        props=info.get('props') or {}
+        if (info.get('state')=='running' and props.get('media.class')=='Stream/Output/Audio'
+            and str(props.get('media.role','')).lower() in ('music','movie','video','audiobook')):
+            return True
+    return False
+
+def playing():
+    # Limit time spent on unresponsive session bus clients.
+    bus=('busctl','--user','--timeout=300ms','--no-pager','--no-legend')
+    names=[line.split()[0] for line in command(*bus,'list').splitlines()
+           if line.startswith('org.mpris.MediaPlayer2.')]
+    for name in names[:8]:
+        if command(*bus,'get-property',name,'/org/mpris/MediaPlayer2',
+                   'org.mpris.MediaPlayer2.Player','PlaybackStatus')=='s "Playing"':
+            return True
+    return False
+
+class MediaActivity:
+    def __init__(self):
+        self.previous={}
+        self.next_check=0
+
+    def sample(self,now):
+        if now<self.next_check:return False
+        self.next_check=now+15
+        try:
+            counters=decoding()
+            old,self.previous=self.previous,counters
+            if any(k in old and v>old[k] for k,v in counters.items()):return True
+        except (OSError,subprocess.SubprocessError):
+            self.previous={}
+        try:
+            if playing():return True
+        except (OSError,subprocess.SubprocessError):pass
+        try:
+            return media_stream(json.loads(command('pw-dump')))
+        except (OSError,subprocess.SubprocessError,ValueError,TypeError,AttributeError):
+            return False
+
 def main():
+    media=MediaActivity()
     ROOT.mkdir(parents=True,exist_ok=True,mode=0o700)
     buckets={'window':'currentwindow','steamos':'currentwindow','afk':'afkstatus'}
     previous=None
@@ -193,6 +254,7 @@ def main():
             previous=current
             secs=idle() if mode=='desktop' else None
             if secs is not None:last=max(last,now-secs)
+            if media.sample(now):last=now
             state='afk' if now-last>=timeout else 'not-afk'
             stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
             activity='steamos' if mode=='gamescope' else 'window'

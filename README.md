@@ -12,7 +12,7 @@ Steam Deck 上的 ActivityWatch 采集器和 Decky 插件。游戏模式按 Game
 
 Steam 游戏使用安装清单中的应用名，优先读取本地简体中文标题。非 Steam 快捷方式使用库中名称。支持识别 melonDS、mGBA、Lime3DS、Eden、Cemu 等，具体取决于启动参数。面板按应用合计，同一模拟器的不同游戏可在 Web 中按标题查看。
 
-仅游戏模式参与面板排行。按本地零点划分日期并扣除空闲时间。默认每 4 秒采集，3 分钟无操作视为空闲。设置页可以调整空闲阈值、面板刷新间隔、排行数量、组件显示和登录自启。
+仅游戏模式参与面板排行。按本地零点划分日期并扣除空闲时间。默认每 4 秒采集，连续 3 分钟未检测到输入或媒体活动时视为空闲。设置页可以调整空闲阈值、面板刷新间隔、排行数量、组件显示和登录自启。
 
 ## 安装
 
@@ -54,6 +54,12 @@ rm -f ~/.config/systemd/user/{aw-sync.service,aw-server-rust.service,aw-watcher-
 systemctl --user daemon-reload
 rm -f ~/.local/lib/decky-activitywatch/{aw-sync,aw-server-rust,watcher.py}
 ```
+
+### 媒体播放与空闲检测
+
+媒体检测分别使用 `fuser`、`busctl` 和 `pw-dump`，缺少某个工具时跳过对应检测。游戏模式和桌面模式每约 16 秒检查一次系统媒体活动。GPU 视频解码计数增长、MPRIS 报告正在播放，或 PipeWire 正在运行带有音乐、电影、视频、有声书角色的输出流时，都会重置空闲计时。播放结束后沿用面板设置的空闲时长。活动时间仍归到前台应用。
+
+后台解码也会延长活跃时间。缺少媒体角色和 MPRIS 状态的纯音频或软件解码视频可能无法识别。未标注类型的普通音频流不会单独触发。
 
 ### 已知限制
 

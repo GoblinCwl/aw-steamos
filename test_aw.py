@@ -27,3 +27,21 @@ class ActivityTests(unittest.TestCase):
         self.assertTrue(main.valid("idle", 3))
         self.assertFalse(main.valid("idle", True))
         self.assertFalse(main.valid("refresh", 0))
+
+    def test_media_roles(self):
+        for state,role,expected in [('running','Music',True),('idle','Movie',False),
+                                    ('running','Game',False),('running',None,False)]:
+            props={'media.class':'Stream/Output/Audio','media.role':role}
+            self.assertEqual(watcher.media_stream([{'info':dict(state=state,props=props)}]),expected)
+
+    def test_decoder_pause(self):
+        media=watcher.MediaActivity()
+        samples=[{1:10},{1:20},{1:20},{}]
+        with (patch.object(watcher,'decoding',side_effect=samples),
+              patch.object(watcher,'command',return_value='[]')):
+            self.assertEqual([media.sample(t) for t in (0,16,32,48)],[False,True,False,False])
+
+    def test_transport(self):
+        for state in ('Playing','Paused','Stopped'):
+            with patch.object(watcher,'command',side_effect=['org.mpris.MediaPlayer2.test 123',f's "{state}"']):
+                self.assertEqual(watcher.playing(),state=='Playing')
