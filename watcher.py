@@ -154,6 +154,15 @@ class XCounter(C.Structure):
 class XValue(C.Structure):
     _fields_=[('hi',C.c_int),('lo',C.c_uint)]
 
+def device_idle_seconds(devices, fallback):
+    # Steam Remote Play resets every X11 idle clock together. Real input
+    # changes only a subset. Allow 20 ms for sequential XSync queries.
+    if len(devices)<2:
+        return fallback
+    if max(devices)-min(devices)<=20:
+        return None
+    return min(devices)/1000
+
 def display_idle(name):
     x=C.CDLL('libX11.so.6')
     sync=C.CDLL('libXext.so.6')
@@ -166,12 +175,19 @@ def display_idle(name):
         counters=sync.XSyncListSystemCounters(d,C.byref(count))
         if not counters:return None
         try:
+            devices=[]
+            fallback=None
             for idx in range(count.value):
                 counter=counters[idx]
-                if counter.name!=b'IDLETIME':continue
+                key=counter.name or b''
+                if key!=b'IDLETIME' and not key.startswith(b'DEVICEIDLETIME '):continue
                 value=XValue()
                 if sync.XSyncQueryCounter(d,C.c_ulong(counter.counter),C.byref(value)):
-                    return ((value.hi<<32)+value.lo)/1000
+                    ms=(value.hi<<32)+value.lo
+                    if ms<0:continue
+                    if key==b'IDLETIME':fallback=ms/1000
+                    else:devices.append(ms)
+            return device_idle_seconds(devices,fallback)
         finally:sync.XSyncFreeSystemCounterList(counters)
     finally:x.XCloseDisplay(d)
 
@@ -325,6 +341,11 @@ def playing(owner):
             return True
     return False
 
+def media_owner(event):
+    # Cloud gaming continuously decodes video even while the player is away.
+    owner = event.pop('_owner', 0)
+    return 0 if event.get('app') == 'CloudArc' else owner
+
 class MediaActivity:
     def __init__(self):
         self.previous={}
@@ -457,7 +478,7 @@ def main():
             if mode=='gamescope':
                 seconds=gamescope_idle()
                 if seconds is not None:last_input=max(last_input,now-seconds)
-            owner=event.pop('_owner',0)
+            owner=media_owner(event)
             last=max(last,last_input)
             if media.check(now,owner,last_input,last,timeout):last=now
             state='afk' if now-last>=timeout else 'not-afk'

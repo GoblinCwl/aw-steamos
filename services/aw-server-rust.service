@@ -3,7 +3,7 @@ Description=ActivityWatch local Rust server
 PartOf=deck-activitywatch.target
 StartLimitIntervalSec=0
 [Service]
-ExecStart=%h/.local/lib/decky-activitywatch/aw-server-rust --host 0.0.0.0 --port 5600 --no-legacy-import
+ExecStart=%h/.local/lib/decky-activitywatch/aw-server-rust --host 127.0.0.1 --port 5600 --no-legacy-import
 Restart=on-failure
 RestartSec=10
 UMask=0077

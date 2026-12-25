@@ -1,1 +1,10 @@
-{"name":"ActivityWatch","author":"GoblinCwl","flags":[],"api_version":1,"publish":{"tags":["utility"],"description":"查看并管理 Steam Deck 本机活动记录。"}}
+{
+  "name": "ActivityWatch",
+  "author": "GoblinCwl",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["activitywatch", "utilities", "time tracking", "productivity"],
+    "description": "Track active time on SteamOS and view today's Gaming Mode ranking. Chinese UI. Optional local ActivityWatch setup. Unofficial."
+  }
+}

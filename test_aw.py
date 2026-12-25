@@ -1,6 +1,13 @@
 import unittest
 from unittest.mock import patch
-import main
+import pwd
+try:
+    pwd.getpwnam('deck')
+except KeyError:
+    with patch.object(pwd, 'getpwnam', return_value=pwd.getpwuid(__import__('os').getuid())):
+        import main
+else:
+    import main
 import watcher
 
 
@@ -147,6 +154,17 @@ class ActivityTests(unittest.TestCase):
                 m=watcher.MediaActivity()
                 self.assertFalse(m.sample(0,300))
                 self.assertFalse(m.sample(16,300))
+
+    def test_remote_play_idle(self):
+        self.assertIsNone(watcher.device_idle_seconds([195]*8+[196], .196))
+        self.assertEqual(watcher.device_idle_seconds([4053,480,481], .481), .48)
+        self.assertEqual(watcher.device_idle_seconds([], 120),120)
+
+    def test_cloud_stream_owner(self):
+        event = {"app": "CloudArc", "_owner": 101}
+        self.assertEqual(watcher.media_owner(event), 0)
+        self.assertNotIn("_owner", event)
+        self.assertEqual(watcher.media_owner({"app":"Kodi","_owner":101}),101)
 
     def test_display_idle(self):
         for clocks,expected in [([210,3],3),([None,80],80),([None,None],None)]:

@@ -1,3 +1,17 @@
+# AW SteamOS 1.1.0 · 2026-12-25
+
+## ActivityWatch for SteamOS
+
+- Decky 面板新增一键安装、下载进度和失败重试。初次安装后立即开始本机记录，登录自启和同步默认关闭。
+- 设置中可查看组件版本、检查上游更新、重装或卸载组件。卸载保留历史、偏好和同步目录。
+- 修复 Steam Link 保活和 CloudArc 持续视频解码导致挂机仍被计为活跃的问题。
+
+下载 **ActivityWatch.zip**，通过 Decky 开发者选项安装。首次点击「安装并开始记录」才会下载官方 ActivityWatch v0.14.4（约 194 MiB，需预留 420 MiB）。新安装仅监听本机。
+
+**旧版升级**请在安装 ZIP 后进入设置 → 组件管理 → 重新安装组件，以更新独立采集器。旧服务的监听地址和同步配置会保留。
+
+Chinese UI. Install **ActivityWatch.zip** through Decky, then select **安装并开始记录**. Existing users should reinstall components in settings to update the watcher. [English guide](https://github.com/GoblinCwl/aw-steamos/blob/v1.1.0/README.en.md).
+
 # AW SteamOS 1.0.0
 
 本次重新发布替换了此前的同名版本。旧安装包不会自动更新。

@@ -6,3 +6,6 @@ __pycache__/
 .env
 preferences.json
 status.json
+
+/dist/
+/py_modules/

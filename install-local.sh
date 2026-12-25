@@ -1,13 +1,22 @@
 #!/bin/bash
 set -euo pipefail
-: "${1:?Pass the ActivityWatch binary directory}"
-source_dir="$(realpath "$1")"
-for name in aw-server-rust aw-sync; do test -f "$source_dir/$name" || exit 1; done
 cd "$(dirname "$0")"
-bin="$HOME/.local/lib/decky-activitywatch"
-units="$HOME/.config/systemd/user"
-mkdir -p "$bin" "$units"
-install -m755 "$source_dir/aw-server-rust" "$source_dir/aw-sync" watcher.py kde.py "$bin/"
-install -m644 services/* "$units/"
-systemctl --user daemon-reload
-systemctl --user restart deck-activitywatch.target
+# Use the same service ownership checks and rollback as the panel installer.
+python3 -B - "${1:?Pass an absolute ActivityWatch binary directory}" <<'PY'
+import os, sys, shutil, tempfile
+from pathlib import Path
+import setup_aw as aw
+if os.getuid() == 0:
+    sys.exit("Run as deck, without sudo")
+source = Path(sys.argv[1])
+if not source.is_absolute():
+    sys.exit("Pass an absolute path")
+with tempfile.TemporaryDirectory() as tmp:
+    stage = Path(tmp)
+    for name in aw.FILES:
+        binary = source / name
+        if not binary.is_file():
+            sys.exit("Missing " + name)
+        shutil.copyfile(binary, stage / name)
+    aw.deploy(stage, not (aw.UNITS / aw.TARGET).exists())
+PY

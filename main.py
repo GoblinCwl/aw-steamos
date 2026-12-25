@@ -59,8 +59,83 @@ class Plugin:
         try:os.utime(fd)
         finally:os.close(fd)
 
-    async def _main(self):pass
-    async def _unload(self):pass
+    _job = None
+    _message = ""
+    _failed = False
+    _checking = False
+
+    async def _main(self):
+        pass
+
+    async def _unload(self):
+        if self._job and not self._job.done():
+            await asyncio.shield(self._job)
+
+    async def _worker(self, action):
+        try:
+            env = dict(HOME=str(home), XDG_RUNTIME_DIR=runtime, PATH="/usr/bin:/bin",
+                       DBUS_SESSION_BUS_ADDRESS="unix:path="+runtime+"/bus", LANG="C.UTF-8")
+            opts = dict(user=account.pw_uid, group=account.pw_gid, extra_groups=[]) if os.getuid()==0 else {}
+            script = Path(__file__).resolve().parent / "py_modules/setup_aw.py"
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/python3", "-IB", str(script), action, env=env, **opts,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            async for line in proc.stdout:
+                self._message = line.decode(errors="replace").strip()[:180]
+            self._failed = await proc.wait() != 0
+            if self._failed and self._message == "准备中…":
+                self._message = "无法启动安装器，请重新安装插件"
+        except OSError:
+            self._failed = True
+            self._message = "无法启动安装器"
+
+    async def manage_components(self, action):
+        if action not in ("install", "check", "remove"):
+            raise ValueError("Invalid component action")
+        if not self._job or self._job.done():
+            self._failed = False
+            self._checking = action == "check"
+            self._message = "准备中…"
+            self._job = asyncio.create_task(self._worker(action))
+        return self._setup_state()
+
+    def _setup_state(self):
+        folder = home / ".local/lib/decky-activitywatch"
+        units = home / ".config/systemd/user"
+        installed = (all((folder / n).is_file() for n in ("watcher.py", "kde.py", "aw-server-rust", "aw-sync"))
+                     and all((units / n).is_file() for n in (target, "aw-server-rust.service", "aw-watcher-steamos.service", "aw-sync.service")))
+        return dict(installed=installed, busy=bool(self._job and not self._job.done()),
+                    message=self._message, failed=self._failed)
+
+    async def component_versions(self):
+        import hashlib
+        def versions():
+            folder = home / ".local/lib/decky-activitywatch"
+            result = {}
+            for name, expected in (
+                    ("aw-server-rust", "3f1733b5e44938dc653765bc3bae253a481bdfeacbeeff535b0fc35375a18f5d"),
+                    ("aw-sync", "f99d2bb87a8293c0a13409fd40fd5e7f0e40c204eaa6ea173880ee3bc0a3f01a")):
+                try:
+                    path = folder / name
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    with path.open("rb") as f:
+                        digest = hashlib.file_digest(f, "sha256").hexdigest()
+                    result[name] = (("0.1" if name == "aw-sync" else "0.14.4") if digest == expected else "其他版本")
+                except OSError:
+                    pass
+            for name in ("watcher.py", "kde.py"):
+                try:
+                    if (folder/name).read_bytes() != (Path(__file__).resolve().parent/"py_modules"/name).read_bytes():
+                        result["Watcher"] = "本地版本"
+                        break
+                except OSError:
+                    break
+            else:
+                result["Watcher"] = "1.1.0"
+            return result
+        return await asyncio.to_thread(versions)
+
     async def configure(self,key,value):
         if not valid(key,value):raise ValueError('Invalid preference')
         values=settings()
@@ -71,6 +146,9 @@ class Plugin:
         tmp.replace(prefs)
         return values
     async def status(self):
+        setup = self._setup_state()
+        if not setup["installed"] or (setup["busy"] and not self._checking):
+            return dict(setup=setup,config=settings(),running=False,enabled=False,components={})
         states,enabled=await asyncio.gather(unit('is-active',target,'aw-server-rust.service','aw-watcher-steamos.service','aw-sync.service'),unit('is-enabled',target))
         running=states[:1]==['active']
         data={}
@@ -95,8 +173,9 @@ class Plugin:
         if server=='active' and config['stats']:
             try:stats=await asyncio.to_thread(today,data.get('app'),config['limit'])
             except (OSError,ValueError,TypeError,IndexError,KeyError):pass
-        return dict(config=config,stats=stats,components=components,running=running,enabled=enabled==['enabled'],event=data)
+        return dict(setup=setup,config=config,stats=stats,components=components,running=running,enabled=enabled==['enabled'],event=data)
     async def control(self,action):
+        if self._setup_state()['busy']:raise RuntimeError('Setup in progress')
         if action not in ('start','stop','enable','disable','restart'):raise ValueError()
         await unit(action,target)
         return await self.status()
