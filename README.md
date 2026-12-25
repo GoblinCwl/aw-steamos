@@ -5,6 +5,11 @@
 [English](README.en.md) · [下载 ActivityWatch.zip](https://github.com/GoblinCwl/aw-steamos/releases/latest/download/ActivityWatch.zip) · [版本记录](CHANGELOG.md) · [反馈问题](https://github.com/GoblinCwl/aw-steamos/issues)
 
 AW SteamOS 将 [ActivityWatch](https://activitywatch.net/) 接入 SteamOS。在 Decky 侧边栏查看今天的游戏模式排行，在本机 Web 页面查看时间线和桌面活动。首次安装默认只在本机记录，无需配置同步服务器。
+<p align="center">
+  <img src="docs/images/activitywatch-panel.png" width="360" alt="Steam Deck 上的 ActivityWatch 面板，展示 Steam 和 Kodi 的当日活跃时长及四项组件状态">
+  <br>
+  <sub>实机截图 · 图中已启用同步，首次安装默认关闭。</sub>
+</p>
 
 | 你想知道什么 | 去哪里看 |
 | --- | --- |

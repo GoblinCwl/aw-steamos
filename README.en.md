@@ -7,6 +7,11 @@
 AW SteamOS brings [ActivityWatch](https://activitywatch.net/) to SteamOS. Open the Decky panel for today's Gaming Mode ranking, or use the local web interface to explore your timeline and desktop sessions. Recording works locally without a sync server.
 
 The **panel is in Simplified Chinese**. This guide includes the labels you need to install and manage it.
+<p align="center">
+  <img src="docs/images/activitywatch-panel.png" width="360" alt="ActivityWatch on Steam Deck showing active time for Steam and Kodi and the status of four components">
+  <br>
+  <sub>Captured on Steam Deck with sync enabled. Sync is off by default.</sub>
+</p>
 
 | What would you like to know? | Where to look |
 | --- | --- |
